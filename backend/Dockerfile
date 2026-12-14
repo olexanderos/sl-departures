@@ -1,5 +1,5 @@
 # Build stage: Compile TypeScript to JavaScript
-FROM denoland/deno:2.1.4 AS builder
+FROM denoland/deno:2.9.9 AS builder
 
 WORKDIR /app
 

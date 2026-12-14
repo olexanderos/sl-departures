@@ -16,7 +16,7 @@ export const openWeatherCurrentSchema = z.object({
       main: z.string(),
       description: z.string(),
       icon: z.string(),
-    })
+    }),
   ),
   main: z.object({
     temp: z.number(),
@@ -43,7 +43,9 @@ export const openWeatherCurrentSchema = z.object({
   name: z.string(),
 });
 
-export type OpenWeatherCurrentResponse = z.infer<typeof openWeatherCurrentSchema>;
+export type OpenWeatherCurrentResponse = z.infer<
+  typeof openWeatherCurrentSchema
+>;
 
 // Forecast API response from OpenWeatherMap
 export const openWeatherForecastSchema = z.object({
@@ -64,7 +66,7 @@ export const openWeatherForecastSchema = z.object({
           main: z.string(),
           description: z.string(),
           icon: z.string(),
-        })
+        }),
       ),
       clouds: z.object({
         all: z.number(),
@@ -75,7 +77,7 @@ export const openWeatherForecastSchema = z.object({
       }),
       pop: z.number(), // Probability of precipitation
       dt_txt: z.string(),
-    })
+    }),
   ),
   city: z.object({
     name: z.string(),
@@ -86,7 +88,9 @@ export const openWeatherForecastSchema = z.object({
   }),
 });
 
-export type OpenWeatherForecastResponse = z.infer<typeof openWeatherForecastSchema>;
+export type OpenWeatherForecastResponse = z.infer<
+  typeof openWeatherForecastSchema
+>;
 
 /**
  * Application domain schemas (clean API format)
@@ -132,15 +136,6 @@ export const hourlyForecastSchema = z.object({
 });
 
 export type HourlyForecast = z.infer<typeof hourlyForecastSchema>;
-
-// API error response schema
-export const apiErrorSchema = z.object({
-  error: z.string(),
-  message: z.string(),
-  statusCode: z.number(),
-});
-
-export type ApiError = z.infer<typeof apiErrorSchema>;
 
 // Health check response schema
 export const healthCheckSchema = z.object({

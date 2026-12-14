@@ -1,118 +1,90 @@
 /**
- * In-memory TTL cache for weather data
+ * A cached value, flagged when it is being served past its TTL because the
+ * upstream could not be reached.
  */
-
-interface CacheEntry<T> {
+export interface Cached<T> {
   data: T;
-  expiresAt: number;
+  stale: boolean;
 }
 
-export class TTLCache<T> {
-  private cache: Map<string, CacheEntry<T>> = new Map();
-  private ttlMs: number;
+/**
+ * Thrown when there is no cached value and the upstream cannot be reached.
+ * The message is fixed and no cause is attached, so nothing from the upstream
+ * failure (URLs, API keys) can leak through it.
+ */
+export class UpstreamUnavailableError extends Error {
+  constructor() {
+    super('Upstream unavailable');
+    this.name = 'UpstreamUnavailableError';
+  }
+}
 
-  /**
-   * Create a new TTL cache
-   * @param ttlMinutes - Time to live in minutes
-   */
-  constructor(ttlMinutes: number) {
-    this.ttlMs = ttlMinutes * 60 * 1000;
+interface CachedResourceOptions<T> {
+  load: () => Promise<T>;
+  ttlMs: number;
+  backoffMs: number;
+  now?: () => number;
+}
+
+/**
+ * Single-value cache with single-flight loading, stale-on-error and a
+ * negative backoff after failures. Does not log; callers handle reporting.
+ */
+export class CachedResource<T> {
+  private readonly load: () => Promise<T>;
+  private readonly ttlMs: number;
+  private readonly backoffMs: number;
+  private readonly now: () => number;
+
+  private value: { data: T; loadedAt: number } | undefined;
+  private failedAt: number | undefined;
+  private inFlight: Promise<Cached<T>> | undefined;
+
+  constructor(opts: CachedResourceOptions<T>) {
+    this.load = opts.load;
+    this.ttlMs = opts.ttlMs;
+    this.backoffMs = opts.backoffMs;
+    this.now = opts.now ?? Date.now;
   }
 
-  /**
-   * Get a value from the cache
-   * @param key - Cache key
-   * @returns The cached value or undefined if not found/expired
-   */
-  get(key: string): T | undefined {
-    const entry = this.cache.get(key);
-
-    if (!entry) {
-      return undefined;
+  get(): Promise<Cached<T>> {
+    if (this.value && this.now() - this.value.loadedAt < this.ttlMs) {
+      return Promise.resolve({ data: this.value.data, stale: false });
     }
 
-    // Check if entry has expired
-    if (Date.now() > entry.expiresAt) {
-      this.cache.delete(key);
-      return undefined;
+    if (this.inFlight) {
+      return this.inFlight;
     }
 
-    return entry.data;
-  }
+    if (
+      this.failedAt !== undefined && this.now() - this.failedAt < this.backoffMs
+    ) {
+      return this.staleOrThrow();
+    }
 
-  /**
-   * Set a value in the cache
-   * @param key - Cache key
-   * @param data - Data to cache
-   */
-  set(key: string, data: T): void {
-    this.cache.set(key, {
-      data,
-      expiresAt: Date.now() + this.ttlMs,
+    this.inFlight = this.refresh().finally(() => {
+      this.inFlight = undefined;
     });
+    return this.inFlight;
   }
 
-  /**
-   * Check if a key exists and is not expired
-   * @param key - Cache key
-   */
-  has(key: string): boolean {
-    const entry = this.cache.get(key);
-
-    if (!entry) {
-      return false;
+  private async refresh(): Promise<Cached<T>> {
+    try {
+      // `await` inside try also catches a synchronous throw from load().
+      const data = await this.load();
+      this.value = { data, loadedAt: this.now() };
+      this.failedAt = undefined;
+      return { data, stale: false };
+    } catch {
+      this.failedAt = this.now();
+      return this.staleOrThrow();
     }
+  }
 
-    if (Date.now() > entry.expiresAt) {
-      this.cache.delete(key);
-      return false;
+  private staleOrThrow(): Promise<Cached<T>> {
+    if (this.value) {
+      return Promise.resolve({ data: this.value.data, stale: true });
     }
-
-    return true;
-  }
-
-  /**
-   * Delete a specific key from the cache
-   * @param key - Cache key
-   */
-  delete(key: string): boolean {
-    return this.cache.delete(key);
-  }
-
-  /**
-   * Clear all entries from the cache
-   */
-  clear(): void {
-    this.cache.clear();
-  }
-
-  /**
-   * Get cache statistics
-   */
-  stats(): { size: number; ttlMinutes: number } {
-    // Clean up expired entries first
-    this.cleanup();
-    return {
-      size: this.cache.size,
-      ttlMinutes: this.ttlMs / 60 / 1000,
-    };
-  }
-
-  /**
-   * Remove all expired entries
-   */
-  private cleanup(): void {
-    const now = Date.now();
-    for (const [key, entry] of this.cache.entries()) {
-      if (now > entry.expiresAt) {
-        this.cache.delete(key);
-      }
-    }
+    return Promise.reject(new UpstreamUnavailableError());
   }
 }
-
-// Cache keys constants
-export const CACHE_KEYS = {
-  CURRENT_WEATHER: 'current_weather',
-  HOURLY_FORECAST: 'hourly_forecast',
-} as const;
