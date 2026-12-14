@@ -1,107 +1,141 @@
 import type { Env } from '../lib/env.ts';
-import { TTLCache, CACHE_KEYS } from '../lib/cache.ts';
+import { type Cached, CachedResource } from '../lib/cache.ts';
+import { logError } from '../lib/redact.ts';
 import {
-  openWeatherCurrentSchema,
-  openWeatherForecastSchema,
   type CurrentWeather,
   type HourlyForecast,
   type HourlyForecastItem,
   type OpenWeatherCurrentResponse,
+  openWeatherCurrentSchema,
   type OpenWeatherForecastResponse,
+  openWeatherForecastSchema,
 } from '../schemas/weather.ts';
 
 const OPENWEATHERMAP_BASE_URL = 'https://api.openweathermap.org/data/2.5';
+const ERROR_BACKOFF_MS = 60_000;
+const FETCH_TIMEOUT_MS = 10_000;
+
+interface ServiceDeps {
+  fetch?: typeof fetch;
+  now?: () => number;
+  fetchTimeoutMs?: number;
+}
 
 /**
- * OpenWeatherMap API service with caching
+ * OpenWeatherMap API service with caching.
+ *
+ * The API key travels in the request URL, and runtime fetch errors embed that
+ * URL in their message. Nothing thrown from a failed request is ever allowed
+ * to escape: failures are logged (redacted) here and rethrown as a fixed
+ * message with no cause.
  */
 export class OpenWeatherMapService {
-  private env: Env;
-  private currentWeatherCache: TTLCache<CurrentWeather>;
-  private forecastCache: TTLCache<HourlyForecast>;
+  private readonly env: Env;
+  private readonly fetchFn: typeof fetch;
+  private readonly fetchTimeoutMs: number;
+  private readonly currentWeather: CachedResource<CurrentWeather>;
+  private readonly forecast: CachedResource<HourlyForecast>;
 
-  constructor(env: Env) {
+  constructor(env: Env, deps: ServiceDeps = {}) {
     this.env = env;
-    this.currentWeatherCache = new TTLCache<CurrentWeather>(env.CACHE_TTL_MINUTES);
-    this.forecastCache = new TTLCache<HourlyForecast>(env.CACHE_TTL_MINUTES);
+    this.fetchFn = deps.fetch ?? globalThis.fetch;
+    this.fetchTimeoutMs = deps.fetchTimeoutMs ?? FETCH_TIMEOUT_MS;
+    const ttlMs = env.CACHE_TTL_MINUTES * 60_000;
+
+    this.currentWeather = new CachedResource({
+      load: () =>
+        this.load(
+          'weather',
+          (raw) =>
+            this.transformCurrentWeather(openWeatherCurrentSchema.parse(raw)),
+        ),
+      ttlMs,
+      backoffMs: ERROR_BACKOFF_MS,
+      now: deps.now,
+    });
+    this.forecast = new CachedResource({
+      load: () =>
+        this.load(
+          'forecast',
+          (raw) => this.transformForecast(openWeatherForecastSchema.parse(raw)),
+        ),
+      ttlMs,
+      backoffMs: ERROR_BACKOFF_MS,
+      now: deps.now,
+    });
   }
 
   /**
    * Get current weather data
    */
-  async getCurrentWeather(): Promise<CurrentWeather> {
-    // Check cache first
-    const cached = this.currentWeatherCache.get(CACHE_KEYS.CURRENT_WEATHER);
-    if (cached) {
-      console.log('[Cache] Returning cached current weather');
-      return cached;
-    }
-
-    console.log('[API] Fetching current weather from OpenWeatherMap');
-
-    const url = new URL(`${OPENWEATHERMAP_BASE_URL}/weather`);
-    url.searchParams.set('lat', this.env.WEATHER_LAT.toString());
-    url.searchParams.set('lon', this.env.WEATHER_LON.toString());
-    url.searchParams.set('appid', this.env.OPENWEATHERMAP_API_KEY);
-    url.searchParams.set('units', 'metric');
-
-    const response = await fetch(url.toString());
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`OpenWeatherMap API error: ${response.status} - ${errorText}`);
-    }
-
-    const rawData = await response.json();
-    const validatedData = openWeatherCurrentSchema.parse(rawData);
-    const transformed = this.transformCurrentWeather(validatedData);
-
-    // Cache the result
-    this.currentWeatherCache.set(CACHE_KEYS.CURRENT_WEATHER, transformed);
-
-    return transformed;
+  async getCurrentWeather(): Promise<CurrentWeather & { stale: boolean }> {
+    return withStale(await this.currentWeather.get());
   }
 
   /**
    * Get hourly forecast data
    */
-  async getHourlyForecast(): Promise<HourlyForecast> {
-    // Check cache first
-    const cached = this.forecastCache.get(CACHE_KEYS.HOURLY_FORECAST);
-    if (cached) {
-      console.log('[Cache] Returning cached hourly forecast');
-      return cached;
+  async getHourlyForecast(): Promise<HourlyForecast & { stale: boolean }> {
+    return withStale(await this.forecast.get());
+  }
+
+  /**
+   * Fetch, validate and transform one endpoint. Any failure is logged once
+   * (redacted) and rethrown as a fixed error carrying nothing from upstream.
+   */
+  private async load<T>(
+    path: 'weather' | 'forecast',
+    parse: (raw: unknown) => T,
+  ): Promise<T> {
+    try {
+      return parse(await this.fetchJson(path));
+    } catch (err) {
+      logError('[OpenWeatherMap]', err);
+      throw new Error('OpenWeatherMap request failed');
     }
+  }
 
-    console.log('[API] Fetching hourly forecast from OpenWeatherMap');
-
-    const url = new URL(`${OPENWEATHERMAP_BASE_URL}/forecast`);
+  private async fetchJson(path: 'weather' | 'forecast'): Promise<unknown> {
+    const url = new URL(`${OPENWEATHERMAP_BASE_URL}/${path}`);
     url.searchParams.set('lat', this.env.WEATHER_LAT.toString());
     url.searchParams.set('lon', this.env.WEATHER_LON.toString());
     url.searchParams.set('appid', this.env.OPENWEATHERMAP_API_KEY);
     url.searchParams.set('units', 'metric');
 
-    const response = await fetch(url.toString());
+    // Call as a plain function: a detached globalThis.fetch needs no `this`.
+    const fetchFn = this.fetchFn;
+    const response = await fetchFn(url.toString(), {
+      // A hung upstream would otherwise pin the single-flight promise forever.
+      signal: AbortSignal.timeout(this.fetchTimeoutMs),
+    });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`OpenWeatherMap API error: ${response.status} - ${errorText}`);
+      // The body is deliberately not read: upstream may echo the key back.
+      await response.body?.cancel();
+      throw new Error(
+        `OpenWeatherMap responded with status ${response.status}`,
+      );
     }
 
-    const rawData = await response.json();
-    const validatedData = openWeatherForecastSchema.parse(rawData);
-    const transformed = this.transformForecast(validatedData);
-
-    // Cache the result
-    this.forecastCache.set(CACHE_KEYS.HOURLY_FORECAST, transformed);
-
-    return transformed;
+    try {
+      return await response.json();
+    } catch (err) {
+      // The parser's message can quote the body, so replace it. Anything else
+      // (e.g. an abort/timeout while reading the body) carries no URL or body
+      // and is rethrown unchanged so it is reported for what it is.
+      if (err instanceof SyntaxError) {
+        throw new Error('OpenWeatherMap returned invalid JSON');
+      }
+      throw err;
+    }
   }
 
   /**
    * Transform OpenWeatherMap current weather response to our domain type
    */
-  private transformCurrentWeather(data: OpenWeatherCurrentResponse): CurrentWeather {
+  private transformCurrentWeather(
+    data: OpenWeatherCurrentResponse,
+  ): CurrentWeather {
     const weather = data.weather[0];
 
     return {
@@ -163,22 +197,10 @@ export class OpenWeatherMapService {
   private capitalizeFirst(str: string): string {
     return str.charAt(0).toUpperCase() + str.slice(1);
   }
+}
 
-  /**
-   * Get cache statistics
-   */
-  getCacheStats() {
-    return {
-      currentWeather: this.currentWeatherCache.stats(),
-      forecast: this.forecastCache.stats(),
-    };
-  }
-
-  /**
-   * Clear all caches
-   */
-  clearCache(): void {
-    this.currentWeatherCache.clear();
-    this.forecastCache.clear();
-  }
+function withStale<T extends object>(
+  cached: Cached<T>,
+): T & { stale: boolean } {
+  return { ...cached.data, stale: cached.stale };
 }

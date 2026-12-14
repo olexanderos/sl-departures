@@ -1,6 +1,7 @@
 # Weather API Backend
 
-A Deno-based REST API that provides weather data from OpenWeatherMap with in-memory caching.
+A Deno-based REST API that provides weather data from OpenWeatherMap with
+in-memory caching.
 
 ## Tech Stack
 
@@ -19,15 +20,14 @@ A Deno-based REST API that provides weather data from OpenWeatherMap with in-mem
 
 ## API Endpoints
 
-| Endpoint                   | Method | Description                      |
-| -------------------------- | ------ | -------------------------------- |
-| `/`                        | GET    | API info and available endpoints |
-| `/health`                  | GET    | Health check                     |
-| `/health/ready`            | GET    | Readiness check                  |
-| `/health/live`             | GET    | Liveness check                   |
-| `/api/weather/current`     | GET    | Current weather                  |
-| `/api/weather/forecast`    | GET    | Hourly forecast                  |
-| `/api/weather/cache-stats` | GET    | Cache statistics                 |
+| Endpoint                | Method | Description                      |
+| ----------------------- | ------ | -------------------------------- |
+| `/`                     | GET    | API info and available endpoints |
+| `/health`               | GET    | Health check                     |
+| `/health/ready`         | GET    | Readiness check                  |
+| `/health/live`          | GET    | Liveness check                   |
+| `/api/weather/current`  | GET    | Current weather                  |
+| `/api/weather/forecast` | GET    | Hourly forecast                  |
 
 ## Configuration
 
@@ -67,6 +67,12 @@ deno task start
 
 ```bash
 deno task check
+```
+
+### Testing
+
+```bash
+deno task test
 ```
 
 ### Linting & Formatting
@@ -116,9 +122,11 @@ docker compose down
 backend/
 ├── src/
 │   ├── main.ts           # Application entry point
+│   ├── app.ts            # App factory (routes, CORS, error handler)
 │   ├── lib/
-│   │   ├── cache.ts      # In-memory TTL cache
-│   │   └── env.ts        # Environment validation
+│   │   ├── cache.ts      # Cached upstream resource (single-flight, stale-on-error, 60 s error backoff)
+│   │   ├── env.ts        # Environment validation
+│   │   └── redact.ts     # Strips the API key from logged errors
 │   ├── routes/
 │   │   ├── health.ts     # Health check routes
 │   │   └── weather.ts    # Weather API routes
@@ -149,7 +157,8 @@ backend/
   "sunrise": "06:15",
   "sunset": "20:45",
   "location": "Stockholm",
-  "timestamp": "2024-01-26T10:30:00.000Z"
+  "timestamp": "2024-01-26T10:30:00.000Z",
+  "stale": false
 }
 ```
 
@@ -170,9 +179,18 @@ backend/
       "windSpeed": 4.5
     }
   ],
-  "timestamp": "2024-01-26T10:30:00.000Z"
+  "timestamp": "2024-01-26T10:30:00.000Z",
+  "stale": false
 }
 ```
+
+### Errors
+
+- When the upstream fails and no cached data exists, the weather endpoints
+  return `503` with `{"error":"Weather temporarily unavailable"}`.
+- When the upstream fails but cached data exists, they return `200` with the
+  cached data and `"stale": true`.
+- Unexpected errors return `500` with `{"error":"Internal Server Error"}`.
 
 ## Getting an OpenWeatherMap API Key
 
@@ -183,7 +201,8 @@ backend/
 
 ## Raspberry Pi Deployment
 
-The Docker image is optimized for ARM architecture and includes resource limits suitable for Raspberry Pi:
+The Docker image is optimized for ARM architecture and includes resource limits
+suitable for Raspberry Pi:
 
 - CPU: 0.5 cores limit
 - Memory: 256MB limit

@@ -21,7 +21,7 @@ const envSchema = z.object({
     .string()
     .optional()
     .default('*')
-    .transform((val): string | string[] => 
+    .transform((val): string | string[] =>
       val === '*' ? '*' : val.split(',').map((o) => o.trim())
     ),
 });
