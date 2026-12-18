@@ -124,7 +124,7 @@ backend/
 │   ├── main.ts           # Application entry point
 │   ├── app.ts            # App factory (routes, CORS, error handler)
 │   ├── lib/
-│   │   ├── cache.ts      # Cached upstream resource (single-flight, stale-on-error, 60 s error backoff)
+│   │   ├── cache.ts      # Cached upstream resource (single-flight, stale-on-error up to 6 h, 60 s error backoff)
 │   │   ├── env.ts        # Environment validation
 │   │   └── redact.ts     # Strips the API key from logged errors
 │   ├── routes/
@@ -188,8 +188,9 @@ backend/
 
 - When the upstream fails and no cached data exists, the weather endpoints
   return `503` with `{"error":"Weather temporarily unavailable"}`.
-- When the upstream fails but cached data exists, they return `200` with the
-  cached data and `"stale": true`.
+- When the upstream fails but cached data less than 6 hours old exists, they
+  return `200` with the cached data and `"stale": true`. Older data is not
+  served; they return `503` instead.
 - Unexpected errors return `500` with `{"error":"Internal Server Error"}`.
 
 ## Getting an OpenWeatherMap API Key
