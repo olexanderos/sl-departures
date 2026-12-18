@@ -3,6 +3,7 @@ import { CachedResource, UpstreamUnavailableError } from './cache.ts';
 
 const TTL_MS = 10 * 60_000;
 const BACKOFF_MS = 60_000;
+const MAX_STALE_MS = 6 * 60 * 60_000;
 
 function makeClock(start = 1_000_000) {
   let t = start;
@@ -39,6 +40,7 @@ Deno.test('fresh value is served without reloading', async () => {
     },
     ttlMs: TTL_MS,
     backoffMs: BACKOFF_MS,
+    maxStaleMs: MAX_STALE_MS,
     now: clock.now,
   });
 
@@ -64,6 +66,7 @@ Deno.test('concurrent misses share one load', async () => {
     },
     ttlMs: TTL_MS,
     backoffMs: BACKOFF_MS,
+    maxStaleMs: MAX_STALE_MS,
     now: clock.now,
   });
 
@@ -85,6 +88,7 @@ Deno.test('stale value served when reload fails', async () => {
       fail ? Promise.reject(new Error('boom')) : Promise.resolve('v1'),
     ttlMs: TTL_MS,
     backoffMs: BACKOFF_MS,
+    maxStaleMs: MAX_STALE_MS,
     now: clock.now,
   });
 
@@ -108,6 +112,7 @@ Deno.test('backoff: no reload within 60s after a failure', async () => {
     },
     ttlMs: TTL_MS,
     backoffMs: BACKOFF_MS,
+    maxStaleMs: MAX_STALE_MS,
     now: clock.now,
   });
 
@@ -139,6 +144,7 @@ Deno.test('no data and failure throws UpstreamUnavailableError', async () => {
     },
     ttlMs: TTL_MS,
     backoffMs: BACKOFF_MS,
+    maxStaleMs: MAX_STALE_MS,
     now: clock.now,
   });
 
@@ -168,6 +174,7 @@ Deno.test('synchronous throw in load is treated as a failure', async () => {
     },
     ttlMs: TTL_MS,
     backoffMs: BACKOFF_MS,
+    maxStaleMs: MAX_STALE_MS,
     now: clock.now,
   });
 
@@ -193,6 +200,7 @@ Deno.test('successful load clears the failure record', async () => {
     },
     ttlMs: TTL_MS,
     backoffMs: BACKOFF_MS,
+    maxStaleMs: MAX_STALE_MS,
     now: clock.now,
   });
 
@@ -220,6 +228,7 @@ Deno.test('concurrent callers share one failing load: no data rejects all', asyn
     },
     ttlMs: TTL_MS,
     backoffMs: BACKOFF_MS,
+    maxStaleMs: MAX_STALE_MS,
     now: clock.now,
   });
 
@@ -244,6 +253,7 @@ Deno.test('concurrent callers share one failing load: prior data is served stale
     },
     ttlMs: TTL_MS,
     backoffMs: BACKOFF_MS,
+    maxStaleMs: MAX_STALE_MS,
     now: clock.now,
   });
 
@@ -258,4 +268,56 @@ Deno.test('concurrent callers share one failing load: prior data is served stale
   for (const r of results) {
     assertEquals(r, { data: 'v1', stale: true });
   }
+});
+
+Deno.test('data older than maxStaleMs is not served when a reload fails', async () => {
+  const clock = makeClock();
+  let calls = 0;
+  let fail = false;
+  const res = new CachedResource<string>({
+    load: () => {
+      calls++;
+      return fail ? Promise.reject(new Error('boom')) : Promise.resolve('v1');
+    },
+    ttlMs: TTL_MS,
+    backoffMs: BACKOFF_MS,
+    maxStaleMs: MAX_STALE_MS,
+    now: clock.now,
+  });
+
+  await res.get();
+  fail = true;
+
+  clock.advance(MAX_STALE_MS - 1);
+  assertEquals(await res.get(), { data: 'v1', stale: true });
+
+  clock.advance(BACKOFF_MS + 1); // past the cap, backoff elapsed
+  await assertUnavailable(res.get());
+  assertEquals(calls, 3);
+});
+
+Deno.test('data that ages past maxStaleMs during backoff is not served', async () => {
+  const clock = makeClock();
+  let calls = 0;
+  let fail = false;
+  const res = new CachedResource<string>({
+    load: () => {
+      calls++;
+      return fail ? Promise.reject(new Error('boom')) : Promise.resolve('v1');
+    },
+    ttlMs: TTL_MS,
+    backoffMs: BACKOFF_MS,
+    maxStaleMs: MAX_STALE_MS,
+    now: clock.now,
+  });
+
+  await res.get();
+  fail = true;
+
+  clock.advance(MAX_STALE_MS - 30_000);
+  assertEquals(await res.get(), { data: 'v1', stale: true }); // failure starts backoff
+
+  clock.advance(30_000); // age == cap, still in backoff
+  await assertUnavailable(res.get());
+  assertEquals(calls, 2, 'no reload during backoff');
 });

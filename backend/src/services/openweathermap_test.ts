@@ -432,3 +432,36 @@ Deno.test('body timeout: serves stale data after a success', async () => {
     cap.restore();
   }
 });
+
+Deno.test('stale data is not served once it is 6 hours old', async () => {
+  let fail = false;
+  const fetchFn =
+    (() =>
+      fail
+        ? Promise.reject(new TypeError(`boom appid=${KEY}`))
+        : Promise.resolve(jsonResponse(currentBody))) as typeof fetch;
+  const clock = makeClock();
+  const service = new OpenWeatherMapService(env, {
+    fetch: fetchFn,
+    now: clock.now,
+  });
+
+  const cap = captureConsole();
+  try {
+    await service.getCurrentWeather();
+    fail = true;
+
+    clock.advance(6 * 60 * 60_000 - 1);
+    assertEquals((await service.getCurrentWeather()).stale, true);
+
+    clock.advance(60_000 + 1); // past 6 h and past the error backoff
+    const err = await captureRejection(service.getCurrentWeather());
+    assert(
+      err instanceof UpstreamUnavailableError,
+      'expected UpstreamUnavailableError',
+    );
+    assertNoKey(cap.output(), 'logs');
+  } finally {
+    cap.restore();
+  }
+});

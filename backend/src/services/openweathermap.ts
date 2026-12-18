@@ -13,6 +13,7 @@ import {
 
 const OPENWEATHERMAP_BASE_URL = 'https://api.openweathermap.org/data/2.5';
 const ERROR_BACKOFF_MS = 60_000;
+const MAX_STALE_MS = 6 * 60 * 60_000;
 const FETCH_TIMEOUT_MS = 10_000;
 
 interface ServiceDeps {
@@ -51,6 +52,7 @@ export class OpenWeatherMapService {
         ),
       ttlMs,
       backoffMs: ERROR_BACKOFF_MS,
+      maxStaleMs: MAX_STALE_MS,
       now: deps.now,
     });
     this.forecast = new CachedResource({
@@ -61,6 +63,7 @@ export class OpenWeatherMapService {
         ),
       ttlMs,
       backoffMs: ERROR_BACKOFF_MS,
+      maxStaleMs: MAX_STALE_MS,
       now: deps.now,
     });
   }

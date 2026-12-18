@@ -1,6 +1,7 @@
 /**
  * A cached value, flagged when it is being served past its TTL because the
- * upstream could not be reached.
+ * upstream could not be reached. Stale data is served for at most
+ * `maxStaleMs` after it was loaded.
  */
 export interface Cached<T> {
   data: T;
@@ -23,17 +24,20 @@ interface CachedResourceOptions<T> {
   load: () => Promise<T>;
   ttlMs: number;
   backoffMs: number;
+  maxStaleMs: number;
   now?: () => number;
 }
 
 /**
- * Single-value cache with single-flight loading, stale-on-error and a
- * negative backoff after failures. Does not log; callers handle reporting.
+ * Single-value cache with single-flight loading, stale-on-error (up to
+ * `maxStaleMs` old) and a negative backoff after failures. Does not log;
+ * callers handle reporting.
  */
 export class CachedResource<T> {
   private readonly load: () => Promise<T>;
   private readonly ttlMs: number;
   private readonly backoffMs: number;
+  private readonly maxStaleMs: number;
   private readonly now: () => number;
 
   private value: { data: T; loadedAt: number } | undefined;
@@ -44,6 +48,7 @@ export class CachedResource<T> {
     this.load = opts.load;
     this.ttlMs = opts.ttlMs;
     this.backoffMs = opts.backoffMs;
+    this.maxStaleMs = opts.maxStaleMs;
     this.now = opts.now ?? Date.now;
   }
 
@@ -82,7 +87,7 @@ export class CachedResource<T> {
   }
 
   private staleOrThrow(): Promise<Cached<T>> {
-    if (this.value) {
+    if (this.value && this.now() - this.value.loadedAt < this.maxStaleMs) {
       return Promise.resolve({ data: this.value.data, stale: true });
     }
     return Promise.reject(new UpstreamUnavailableError());
